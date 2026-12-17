@@ -9,41 +9,43 @@
 
 #region Using Statements
 
+using DotNetNuke.Common;
+using DotNetNuke.Entities.Host;
+using DotNetNuke.Entities.Icons;
+using DotNetNuke.Entities.Users;
+using DotNetNuke.Security;
+using DotNetNuke.Services.FileSystem;
+using DotNetNuke.Services.Mail;
+using DotNetNuke.Web.Api;
+using DotNetNuke.Web.Api.Internal;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using RecaptchaV2.NET;
+using Satrabel.OpenContent.Components;
+using Satrabel.OpenContent.Components.Form;
+using Satrabel.OpenContent.Components.Handlebars;
+using Satrabel.OpenContent.Components.Json;
+using Satrabel.OpenContent.Components.Logging;
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Web.Http;
-using DotNetNuke.Web.Api;
-using Newtonsoft.Json.Linq;
-using System.Web.Hosting;
-using System.IO;
-using System.Collections.Generic;
-using Newtonsoft.Json;
-using DotNetNuke.Services.Mail;
+using System.Net.Http.Formatting;
 using System.Net.Mail;
 using System.Text;
-using DotNetNuke.Entities.Host;
-using DotNetNuke.Entities.Users;
-using Satrabel.OpenContent.Components.Json;
-using Satrabel.OpenContent.Components.Handlebars;
-using RecaptchaV2.NET;
-using DotNetNuke.Security;
-using Satrabel.OpenContent.Components;
-using Satrabel.OpenContent.Components.Form;
-using Satrabel.OpenContent.Components.Logging;
-using System.Net.Http.Formatting;
-using DotNetNuke.Common;
-using System.Web;
 using System.Text.RegularExpressions;
-using DotNetNuke.Entities.Icons;
-using DotNetNuke.Services.FileSystem;
+using System.Web;
+using System.Web.Hosting;
+using System.Web.Http;
 
 #endregion
 
 namespace Satrabel.OpenForm.Components
 {
-    [AllowAnonymous]
+    //[AllowAnonymous]
+    [SupportedModules("OpenForm")]
     public class OpenFormAPIController : DnnApiController
     {
         public string BaseDir
@@ -54,6 +56,7 @@ namespace Satrabel.OpenForm.Components
             }
         }
         [HttpGet]
+        [DnnModuleAuthorize(AccessLevel = SecurityAccessLevel.View)]
         public HttpResponseMessage Form()
         {
             string template = (string)ActiveModule.ModuleSettings["template"];
@@ -164,6 +167,9 @@ namespace Satrabel.OpenForm.Components
                 return Request.CreateErrorResponse(HttpStatusCode.InternalServerError, exc);
             }
         }
+        [HttpPost]
+        [IFrameSupportedValidateAntiForgeryToken]
+        [DnnModuleAuthorize(AccessLevel = SecurityAccessLevel.View)]
         public HttpResponseMessage Submit()
         {
             var res = new ResultDTO()
@@ -172,21 +178,26 @@ namespace Satrabel.OpenForm.Components
             };
             var form = JObject.Parse(HttpContextSource.Current.Request.Form["data"].ToString());
             var statuses = new List<FilesStatus>();
+            string template = (string)ActiveModule.ModuleSettings["template"];
+            JObject optionsJson = LoadOptions(template);
             try
             {
-                //todo can we eliminate the HttpContext here
-                UploadWholeFile(HttpContextSource.Current, statuses);
-                var files = new JArray();
-                form["Files"] = files;
-                int i = 1;
-                foreach (var item in statuses)
+                if (HasFileField(optionsJson))
                 {
-                    var file = new JObject();
-                    file["name"] = item.name;
-                    file["url"] = OpenFormUtils.ToAbsoluteUrl(item.url);
-                    files.Add(file);
-                    //form["File"+i] = OpenFormUtils.ToAbsoluteUrl(item.url);                    
-                    i++;
+                    //todo can we eliminate the HttpContext here
+                    UploadWholeFile(HttpContextSource.Current, statuses);
+                    var files = new JArray();
+                    form["Files"] = files;
+                    int i = 1;
+                    foreach (var item in statuses)
+                    {
+                        var file = new JObject();
+                        file["name"] = item.name;
+                        file["url"] = OpenFormUtils.ToAbsoluteUrl(item.url);
+                        files.Add(file);
+                        //form["File"+i] = OpenFormUtils.ToAbsoluteUrl(item.url);                    
+                        i++;
+                    }
                 }
             }
             catch (Exception exc)
@@ -200,8 +211,6 @@ namespace Satrabel.OpenForm.Components
                 form["IPAddress"] = Request.GetIPAddress();
                 int moduleId = ActiveModule.ModuleID;
 
-
-                string template = (string)ActiveModule.ModuleSettings["template"];
                 var razorscript = new FileUri(Path.GetDirectoryName(template), "aftersubmit.cshtml");
                 res.AfterSubmit = razorscript.FileExists;
 
@@ -246,29 +255,6 @@ namespace Satrabel.OpenForm.Components
                         string schemaFilename = Path.GetDirectoryName(templateFilename) + "\\" + "schema.json";
                         JObject schemaJson = JsonUtils.GetJsonFromFile(schemaFilename);
                         //form["schema"] = schemaJson;
-                        // default options
-                        string optionsFilename = Path.GetDirectoryName(templateFilename) + "\\" + "options.json";
-                        JObject optionsJson = null;
-                        if (File.Exists(optionsFilename))
-                        {
-                            string fileContent = File.ReadAllText(optionsFilename);
-                            if (!string.IsNullOrWhiteSpace(fileContent))
-                            {
-                                optionsJson = JObject.Parse(fileContent);
-                                //form["options"] = optionsJson;
-                            }
-                        }
-                        // language options
-                        optionsFilename = Path.GetDirectoryName(templateFilename) + "\\" + "options." + DnnLanguageUtils.GetCurrentCultureCode() + ".json";
-                        if (File.Exists(optionsFilename))
-                        {
-                            string fileContent = File.ReadAllText(optionsFilename);
-                            if (!string.IsNullOrWhiteSpace(fileContent))
-                            {
-                                optionsJson = JObject.Parse(fileContent);
-                                //form["options"] = optionsJson;
-                            }
-                        }
                         var enhancedForm = form.DeepClone() as JObject;
                         OpenFormUtils.ResolveLabels(enhancedForm, schemaJson, optionsJson);
                         data = OpenFormUtils.GenerateFormData(enhancedForm.ToString(), out formData);
@@ -457,6 +443,75 @@ namespace Satrabel.OpenForm.Components
         }
 
 
+        private JObject LoadOptions(string template)
+        {
+            if (string.IsNullOrEmpty(template))
+            {
+                return null;
+            }
+            try
+            {
+                string templateFilename = HostingEnvironment.MapPath("~/" + template);
+                string dir = Path.GetDirectoryName(templateFilename);
+                JObject optionsJson = null;
+                string optionsFilename = dir + "\\" + "options.json";
+                if (File.Exists(optionsFilename))
+                {
+                    string fileContent = File.ReadAllText(optionsFilename);
+                    if (!string.IsNullOrWhiteSpace(fileContent))
+                    {
+                        optionsJson = JObject.Parse(fileContent);
+                    }
+                }
+                optionsFilename = dir + "\\" + "options." + DnnLanguageUtils.GetCurrentCultureCode() + ".json";
+                if (File.Exists(optionsFilename))
+                {
+                    string fileContent = File.ReadAllText(optionsFilename);
+                    if (!string.IsNullOrWhiteSpace(fileContent))
+                    {
+                        optionsJson = JObject.Parse(fileContent);
+                    }
+                }
+                return optionsJson;
+            }
+            catch (Exception exc)
+            {
+                Log.Logger.Error(exc);
+                return null;
+            }
+        }
+
+        private static bool HasFileField(JToken options)
+        {
+            if (options == null)
+            {
+                return false;
+            }
+            if (options is JObject obj)
+            {
+                var typeToken = obj["type"];
+                if (typeToken != null && string.Equals(typeToken.ToString(), "file", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                if (obj["fields"] is JObject fields)
+                {
+                    foreach (var prop in fields.Properties())
+                    {
+                        if (HasFileField(prop.Value))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                if (obj["items"] != null && HasFileField(obj["items"]))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void UploadWholeFile(HttpContextBase context, ICollection<FilesStatus> statuses)
         {
             IFileManager _fileManager = FileManager.Instance;
@@ -473,10 +528,6 @@ namespace Satrabel.OpenForm.Components
                 {
                     string uploadfolder = "OpenForm/Files/" + ActiveModule.ModuleID;
 
-                    if (!string.IsNullOrEmpty(context.Request.Form["uploadfolder"]))
-                    {
-                        uploadfolder = context.Request.Form["uploadfolder"];
-                    }
                     var userFolder = _folderManager.GetFolder(PortalSettings.PortalId, uploadfolder);
                     if (userFolder == null)
                     {
