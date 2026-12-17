@@ -487,14 +487,16 @@ namespace Satrabel.OpenForm.Components
             {
                 return false;
             }
-            if (options is JObject obj)
+            var obj = options as JObject;
+            if (obj != null)
             {
                 var typeToken = obj["type"];
                 if (typeToken != null && string.Equals(typeToken.ToString(), "file", StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }
-                if (obj["fields"] is JObject fields)
+                var fields = obj["fields"] as JObject;
+                if (fields != null)
                 {
                     foreach (var prop in fields.Properties())
                     {
